@@ -6,6 +6,8 @@ on:
 
 env:
   PYTHON_VERSION: '3.14.7'
+  UV_VERSION: '0.13.13'
+  UV_WINDOWS_X64_SHA256: '4a12fcdd93f9502ee58f5919c4492c70ceeff9380990f5a8eb296837afa2defd'
 
 jobs:
   Windows-build:
@@ -21,11 +23,13 @@ jobs:
           if ($head -notmatch '^[0-9a-f]{40}$') { throw 'Invalid backend source revision' }
           "sha=$head" >> $env:GITHUB_OUTPUT
           echo "naughtyGitCat/MoviePilot@v3-static: $head"
+          if ($env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') { throw 'Invalid installer source revision' }
+          $buildSuffix = "$($head.Substring(0, 7)).win$($env:GITHUB_SHA.Substring(0, 7))"
           try {
-            $latest = (Invoke-WebRequest -Uri https://api.github.com/repos/naughtyGitCat/Windows-MoviePilot/releases/latest | ConvertFrom-Json).tag_name
-          } catch { $latest = "" }
-          echo "最新 release: $latest"
-          if ($latest -and $latest.Contains($head.Substring(0, 7))) {
+            $latest = Invoke-RestMethod -Uri https://api.github.com/repos/naughtyGitCat/Windows-MoviePilot/releases/latest
+          } catch { $latest = $null }
+          echo "最新 release: $($latest.tag_name)"
+          if ($latest -and $latest.tag_name.EndsWith(".$buildSuffix")) {
             Write-Output "版本相同,无需更新"
             exit 1
           }
@@ -53,7 +57,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v10.0.1
         with:
-          version: '0.12.5'
+          version: ${{ env.UV_VERSION }}
 
       - name: Export and audit locked Windows dependencies
         working-directory: MoviePilot
@@ -146,6 +150,17 @@ jobs:
           & $python -c "import brotli, bcrypt, moviepilot_rust, pywintypes; from lxml import etree; print('Brotli:', brotli.__version__)"
           if ($LASTEXITCODE -ne 0) { throw 'Embedded Python dependency smoke test failed' }
 
+          $uv = (Get-Command uv -CommandType Application -ErrorAction Stop).Source
+          if ((Get-FileHash -LiteralPath $uv -Algorithm SHA256).Hash -ne $env:UV_WINDOWS_X64_SHA256) { throw 'Unexpected Windows uv binary' }
+          $runtimeUv = Join-Path (Split-Path -Parent $python) 'uv.exe'
+          Copy-Item -LiteralPath $uv -Destination $runtimeUv
+          $constraints = Join-Path $env:RUNNER_TEMP 'plugin smoke constraints.txt'
+          $brotliPin = & $python -I -c "from importlib.metadata import version; print('brotli==' + version('brotli'))"
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to identify installed Brotli version' }
+          Set-Content -LiteralPath $constraints -Value $brotliPin -Encoding ascii
+          & $runtimeUv pip install --dry-run --offline --python $python -c $constraints brotli
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged uv cannot resolve plugin dependencies with a spaced constraint path' }
+
       - name: Download MoviePilot Frontend
         id: frontend
         shell: pwsh
@@ -166,8 +181,7 @@ jobs:
           Remove-Item -Path "dist" -Recurse
           cd ..
           $tagName = $APP_VERSION.Substring(1)
-          echo "FIRST_VERSION=$tagName" >> $env:GITHUB_ENV
-          echo "LATEST_VERSION=$tagName.$env:HASH_VERSION" >> $env:GITHUB_ENV
+          echo "LATEST_VERSION=$tagName.$env:HASH_VERSION.win$($env:GITHUB_SHA.Substring(0, 7))" >> $env:GITHUB_ENV
 
       - name: Slim down payload
         shell: pwsh
@@ -224,12 +238,14 @@ jobs:
       - name: Create release and upload asset
         uses: softprops/action-gh-release@v2
         with:
-          name: ${{ env.FIRST_VERSION }}.${{ env.SHANGHAI_TIMEZONE }}.${{ env.HASH_VERSION }}
-          tag_name: ${{ env.FIRST_VERSION }}.${{ env.HASH_VERSION }}
+          name: ${{ env.LATEST_VERSION }} (${{ env.SHANGHAI_TIMEZONE }})
+          tag_name: ${{ env.LATEST_VERSION }}
           body: |
             ${{ steps.INSTALL_PACKAGES.outputs.KEYM }}
 
             Backend: `${{ steps.source.outputs.sha }}`
+            Installer: `${{ github.sha }}`
+            uv: `${{ env.UV_VERSION }}` (`sha256:${{ env.UV_WINDOWS_X64_SHA256 }}`)
             Resources: `${{ steps.INSTALL_PACKAGES.outputs.resources_sha }}`
             Frontend: `${{ steps.frontend.outputs.digest }}`
           draft: false

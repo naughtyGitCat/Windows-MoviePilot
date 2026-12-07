@@ -40,6 +40,9 @@ MoviePilot 本身已经有完整的**运行时插件管理**：
 用户在 Web UI 点"安装插件"时，MoviePilot 会自动从插件市场下载代码并 pip install
 依赖。**我们不需要在 CI 里预装**，只为了用户还没启用的插件占硬盘。
 
+`v3` 工作流从已固定的后端提交导出 `uv.lock` 的 `runtime-standard` 依赖，
+扫描后按哈希安装，避免 pip 添加锁外依赖。发布说明记录后端提交、站点资源提交和前端 SHA-256。
+
 ## 与原版 `developer-wlj/Inno-Setup-MoviePilot` 的区别
 
 原版打包脚本是私仓，此目录是从 0 重写的公开版本。相对原版简化：
